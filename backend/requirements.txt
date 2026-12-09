@@ -1,0 +1,17 @@
+# --- Backend (FastAPI website) ---
+fastapi
+uvicorn
+pandas
+numpy
+yfinance>=0.2.54
+python-dotenv
+groq
+matplotlib
+python-docx
+reportlab
+
+# --- Optional: original Streamlit prototype (app.py) and chart helpers ---
+streamlit
+plotly
+seaborn
+scikit-learn
