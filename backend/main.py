@@ -260,20 +260,75 @@ def market_today():
     return _MKT["d"]
 
 
-@app.get("/api/screener")
-def screener(regime: str = "ALL", min_conf: float = 0.0, sort: str = "conf"):
-    last = DF.sort_values("end_date").groupby("ticker").tail(1).copy()
-    last["regime"] = last.regime_cluster.map(NAMES)
-    counts = last.regime.value_counts().to_dict()
-    f = last[(last.regime_confidence >= min_conf) & ((last.regime == regime) | (regime == "ALL"))]
-    col = {"conf": "regime_confidence", "vol": "pred_5d_vol", "ret": "pred_5d_return"}.get(sort, "regime_confidence")
-    f = f.sort_values(col, ascending=(sort == "vol"))
-    rows = [{"ticker": r.ticker, "regime": r.regime, "confidence": r.regime_confidence, "pred_ret": r.pred_5d_return,
-             "pred_vol": r.pred_5d_vol, "real_vol": r.fwd_5d_vol, "date": r.end_date.strftime("%Y-%m-%d")}
-            for r in f.head(100).itertuples()]
-    tax = [{"id": c, "regime": NAMES[c], "vol": VOLS[c], "ret": DF[DF.regime_cluster == c].fwd_5d_return.mean(),
-            "n": int((DF.regime_cluster == c).sum())} for c in range(K)]
-    return clean({"counts": counts, "total": len(last), "rows": rows, "taxonomy": tax})
+
+# Clustering quality from the final Colab training run. Edit these if your Colab output differs.
+TRAINING = {"fpc": 0.7307, "silhouette": 0.2315}
+
+
+@app.get("/api/model-card")
+def model_card():
+    """Real forecast-quality numbers, measured from the exported results file."""
+    import numpy as np
+    d = DF.dropna(subset=["pred_5d_return", "fwd_5d_return", "pred_5d_vol", "fwd_5d_vol"])
+
+    def block(g):
+        return {"n": len(g), "direction": float((np.sign(g.pred_5d_return) == np.sign(g.fwd_5d_return)).mean()),
+                "vol_corr": float(g.pred_5d_vol.corr(g.fwd_5d_vol)), "ret_corr": float(g.pred_5d_return.corr(g.fwd_5d_return)),
+                "vol_error": float((g.pred_5d_vol - g.fwd_5d_vol).abs().mean()),
+                "vol_baseline_error": float((g.fwd_5d_vol - g.fwd_5d_vol.mean()).abs().mean())}
+
+    splits = {str(n): block(g) for n, g in d.groupby("split")} if "split" in d else {"all": block(d)}
+    moods = [{"regime": NAMES[c], "n": int((d.regime_cluster == c).sum()),
+              "real_vol": float(d[d.regime_cluster == c].fwd_5d_vol.mean())} for c in range(K)]
+    return clean({"splits": splits, "moods": moods, "training": TRAINING, "stocks": len(DATA["tickers"]), "windows": len(DF)})
+
+
+# ---------- Reviews (saved in backend/data/reviews.json) ----------
+import json as _json  # noqa: E402
+import threading  # noqa: E402
+from datetime import datetime as _dt  # noqa: E402
+
+_REV_FILE = ROOT / "data" / "reviews.json"
+_REV_LOCK = threading.Lock()
+
+
+class ReviewReq(BaseModel):
+    rating: int
+    text: str
+    name: str | None = None
+
+
+def _load_reviews():
+    try:
+        return _json.loads(_REV_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+
+@app.get("/api/reviews")
+def reviews():
+    items = _load_reviews()
+    n = len(items)
+    return {"count": n, "average": round(sum(r["rating"] for r in items) / n, 2) if n else None,
+            "distribution": {str(s): sum(1 for r in items if r["rating"] == s) for s in range(1, 6)},
+            "items": items[::-1][:30]}
+
+
+@app.post("/api/reviews")
+def add_review(req: ReviewReq):
+    text = " ".join(req.text.split())[:600]
+    name = " ".join((req.name or "").split())[:40] or "Anonymous"
+    if not 1 <= req.rating <= 5:
+        raise HTTPException(400, "Please choose a rating from 1 to 5 stars.")
+    if len(text) < 5:
+        raise HTTPException(400, "Please write a few words about your experience.")
+    with _REV_LOCK:
+        items = _load_reviews()
+        if len(items) >= 2000:
+            raise HTTPException(400, "The review limit has been reached.")
+        items.append({"name": name, "rating": req.rating, "text": text, "date": _dt.now().strftime("%Y-%m-%d")})
+        _REV_FILE.write_text(_json.dumps(items, indent=2), encoding="utf-8")
+    return {"ok": True}
 
 
 SYSTEM = ("You are a patient teacher who explains markets to complete beginners in simple, friendly language. "
@@ -326,7 +381,12 @@ def explain(req: DReq):
 # ---------- Report download (PDF / Word) ----------
 from datetime import datetime  # noqa: E402
 from fastapi.responses import Response  # noqa: E402
-from report import make_pdf, make_docx  # noqa: E402
+try:
+    # Works when started from the project root with: uvicorn backend.main:app
+    from backend.report import make_pdf, make_docx  # noqa: E402
+except ModuleNotFoundError:
+    # Also supports starting Uvicorn from inside the backend folder.
+    from report import make_pdf, make_docx  # noqa: E402
 
 
 class ReportReq(DReq):
@@ -335,12 +395,126 @@ class ReportReq(DReq):
 
 
 @app.post("/api/report")
-def report(req: ReportReq):
-    out = clean(diagnose_core(req.ticker, req.date))
-    name = f"RegimeLens_{req.ticker}_{datetime.now():%Y%m%d}"
-    if req.format == "docx":
-        data, mime, ext = (make_docx(out, req.ticker, req.ai_text),
-                           "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
-    else:
-        data, mime, ext = make_pdf(out, req.ticker, req.ai_text), "application/pdf", "pdf"
-    return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}.{ext}"'})
+def download_report(req: ReportReq):
+    """Generate and return a PDF or Word report for the selected stock."""
+    report_format = (req.format or "pdf").strip().lower()
+
+    if report_format not in {"pdf", "docx"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported report format. Choose 'pdf' or 'docx'.",
+        )
+
+    # Use the same analysis data shown in the Regime Lens dashboard.
+    out = diagnose_core(req.ticker, req.date)
+
+    try:
+        if report_format == "pdf":
+            file_bytes = make_pdf(out, req.ticker, req.ai_text or "")
+            media_type = "application/pdf"
+            extension = "pdf"
+        else:
+            file_bytes = make_docx(out, req.ticker, req.ai_text or "")
+            media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            extension = "docx"
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not generate the {report_format.upper()} report: {exc}",
+        ) from exc
+
+    if not file_bytes:
+        raise HTTPException(status_code=500, detail="The report generator returned an empty file.")
+
+    # Keep the downloaded filename safe for Windows and other operating systems.
+    import re
+    safe_ticker = re.sub(r"[^A-Za-z0-9_.-]", "_", req.ticker)
+    filename = f"RegimeLens_{safe_ticker}.{extension}"
+
+    return Response(
+        content=file_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/screener")
+def screener(
+    regime: str = "ALL",
+    min_conf: float = 0.0,
+    max_conf: float = 1.0,
+    sort: str = "conf",
+):
+    # Confidence values in the dataset are fractions from 0.0 to 1.0.
+    # Keep the range valid even if an unexpected request reaches the API.
+    min_conf = max(0.0, min(1.0, float(min_conf)))
+    max_conf = max(0.0, min(1.0, float(max_conf)))
+
+    if min_conf > max_conf:
+        raise HTTPException(
+            status_code=400,
+            detail="Minimum confidence cannot be greater than maximum confidence.",
+        )
+
+    # Get the latest observation for every ticker.
+    last = DF.sort_values("end_date").groupby("ticker").tail(1).copy()
+    last["regime"] = last.regime_cluster.map(NAMES)
+
+    # Counts at the top continue to describe the complete latest stock universe.
+    counts = last.regime.value_counts().to_dict()
+
+    # Apply ALL filters BEFORE converting rows to JSON.
+    filtered = last[
+        (last["regime_confidence"] >= min_conf)
+        & (last["regime_confidence"] <= max_conf)
+        & ((last["regime"] == regime) | (regime == "ALL"))
+    ].copy()
+
+    sort_columns = {
+        "conf": "regime_confidence",
+        "vol": "pred_5d_vol",
+        "ret": "pred_5d_return",
+    }
+    sort_column = sort_columns.get(sort, "regime_confidence")
+    filtered = filtered.sort_values(
+        sort_column,
+        ascending=(sort == "vol"),
+        na_position="last",
+    )
+
+    # Do NOT use .head(100): return every stock matching the filters.
+    rows = [
+        {
+            "ticker": row.ticker,
+            "regime": row.regime,
+            "confidence": row.regime_confidence,
+            "pred_ret": row.pred_5d_return,
+            "pred_vol": row.pred_5d_vol,
+            "real_vol": row.fwd_5d_vol,
+            "date": row.end_date.strftime("%Y-%m-%d"),
+        }
+        for row in filtered.itertuples()
+    ]
+
+    taxonomy = [
+        {
+            "id": cluster_id,
+            "regime": NAMES[cluster_id],
+            "vol": VOLS[cluster_id],
+            "ret": DF[DF.regime_cluster == cluster_id].fwd_5d_return.mean(),
+            "n": int((DF.regime_cluster == cluster_id).sum()),
+        }
+        for cluster_id in range(K)
+    ]
+
+    return clean(
+        {
+            "counts": counts,
+            "total": int(len(last)),
+            "matched": int(len(filtered)),
+            "rows": rows,
+            "taxonomy": taxonomy,
+        }
+    )
