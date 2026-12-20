@@ -6,6 +6,7 @@ import img1 from "./image1.png";
 import img2 from "./image2.png";
 import img3 from "./image3.png";
 import img4 from "./image4.png";
+import logo from "./regime-lens-logo.png";
 import { ResponsiveContainer, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ScatterChart, Scatter,
   LineChart, Line, ReferenceArea, PieChart, Pie } from "recharts";
 
@@ -320,8 +321,7 @@ function AuthPage({ mode, setMode, onDone }) {
           event.preventDefault();
           switchTo("welcome");
         }}>
-          <span className="auth-brand-mark">RL</span>
-          <span>Regime Lens</span>
+          <img className="brand-logo" src={logo} alt="" /><span className="brand-text"><span className="b1">Regime</span> <span className="b2">Lens</span></span>
         </a>
       </header>
 
@@ -641,7 +641,7 @@ export default function App() {
   return (
     <div className="app" style={{ "--img1": `url(${img1})`, "--img2": `url(${img2})`, "--img3": `url(${img3})`, "--img4": `url(${img4})` }}>
       <nav className="nav">
-        <a className="brand" href="#top">Regime Lens</a>
+        <a className="brand" href="#top"><img className="brand-logo" src={logo} alt="" /><span className="brand-text"><span className="b1">Regime</span> <span className="b2">Lens</span></span></a>
         <div>{[["contact", "Contact us"], ["problem", "Problem"], ["how", "How it works"], ["demo", "Live demo"], ["screener", "Screener"], ["insights", "Insights"], ["models", "AI models"], ["words", "Glossary"], ["business", "Business"], ["reviews", "Reviews"]].map(([h, t]) => <a key={h} href={"#" + h}>{t}</a>)}</div>
         <a className="cta" href="#contact">Contact us</a>
         <span className="navauth">
@@ -1010,3 +1010,4 @@ export default function App() {
     </div>
   );
 }
+

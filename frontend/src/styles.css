@@ -372,3 +372,14 @@ body{background:#071b34}
   .auth-card{padding:28px 22px 24px}
   .auth-footer{flex-direction:column;gap:2px}
 }
+.brand{display:inline-flex;align-items:center;gap:10px}
+.brand-logo{display:block;height:38px;width:auto;max-width:160px;object-fit:contain}
+.auth-brand .brand-logo{height:44px}
+@media(max-width:700px){.brand-logo{height:32px;max-width:130px}}
+
+.brand,.auth-brand{display:inline-flex;align-items:center;gap:12px;text-decoration:none}
+.brand-text{font:700 26px "Bricolage Grotesque",Figtree,sans-serif;letter-spacing:-.02em;line-height:1;white-space:nowrap}
+.brand-text .b1{color:#4DA6FF}
+.brand-text .b2{color:#F2C94C}
+.auth-brand .brand-text{font-size:28px}
+@media(max-width:700px){.brand-text{font-size:21px}}
